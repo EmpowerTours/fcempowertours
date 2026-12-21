@@ -2031,7 +2031,9 @@ ${params.countryCode || "US"} ${params.countryName || "United States"}
                 gateway:
                   process.env.PINATA_GATEWAY ||
                   process.env.NEXT_PUBLIC_PINATA_GATEWAY ||
-                  "",
+                  // Same default as app/api/upload: with neither variable set the card
+                  // would be skipped on every sale, silently.
+                  "harlequin-used-hare-224.mypinata.cloud",
                 log: (m) => console.warn(`[SoundCard] ${m}`),
                 // The collector cover is a multi-megabyte PNG; the card wants a small disc.
                 shrinkCover: async (bytes) => {

@@ -27,6 +27,7 @@ import {
   PLAYER_FILE_NAME,
   buildEditionMetadata,
   buildSoundCardHtml,
+  ipfsGatewayUrl,
   sniffAudioMime,
   soundCardUri,
   type SoundCardDeps,
@@ -105,10 +106,10 @@ ok(
 
 const base = {
   name: "Ganado (Collector Edition)",
-  image: "ipfs://cover",
-  animation_url: "ipfs://preview",
-  external_url: "ipfs://full",
-  collector_token_uri: "ipfs://self",
+  image: "ipfs://QmCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+  animation_url: "ipfs://QmPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+  external_url: "ipfs://QmFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+  collector_token_uri: "ipfs://QmSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
   attributes: [
     { trait_type: "Type", value: "Collector Edition" },
     { trait_type: "Edition", value: "stale" },
@@ -123,10 +124,15 @@ ok(
   "animation_url is the player",
   doc.animation_url === "https://gw.example/ipfs/DIR/player.html",
 );
-ok("preview audio moves to audio_url", doc.audio_url === "ipfs://preview");
+ok(
+  "preview audio moves to audio_url",
+  doc.audio_url === "ipfs://QmPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+);
 ok(
   "image and external_url are kept",
-  doc.image === "ipfs://cover" && doc.external_url === "ipfs://full",
+  doc.image === "ipfs://QmCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC" &&
+    doc.external_url ===
+      "ipfs://QmFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
 );
 ok("master-level pointer is dropped", !("collector_token_uri" in doc));
 const editions = (
@@ -138,7 +144,9 @@ ok(
 );
 ok(
   "base document is not mutated",
-  base.animation_url === "ipfs://preview" && base.attributes.length === 2,
+  base.animation_url ===
+    "ipfs://QmPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP" &&
+    base.attributes.length === 2,
 );
 
 // A standard licence is not an "edition", and must not be labelled or traited as one.
@@ -196,11 +204,15 @@ interface Fake {
 }
 
 function fake(f: Fake) {
-  const calls: { url: string; body?: unknown }[] = [];
+  const calls: { url: string; method: string; redirect?: string }[] = [];
   let pinnedHtml = "";
   let pinnedJson: Record<string, unknown> | null = null;
   const fetchImpl: SoundCardDeps["fetchImpl"] = async (url, init) => {
-    calls.push({ url });
+    calls.push({
+      url,
+      method: init?.method ?? "GET",
+      redirect: init?.redirect,
+    });
     if (f.throwOn && url.includes(f.throwOn)) throw new Error("network down");
     if (url.endsWith("/pinFileToIPFS")) {
       const form = init?.body as FormData;
@@ -223,14 +235,15 @@ function fake(f: Fake) {
         status: f.pinJsonStatus ?? 200,
       });
     }
-    if (url.endsWith("/ipfs/BASE")) {
+    if (url.endsWith("/ipfs/QmBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")) {
       return new Response(JSON.stringify(f.meta ?? base), { status: 200 });
     }
-    if (url.endsWith("/ipfs/preview")) {
+    if (url.endsWith("/ipfs/QmPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP")) {
       if (f.audio === null) return new Response("", { status: 404 });
       return new Response(f.audio ?? WAV, { status: 200 });
     }
-    if (url.endsWith("/ipfs/cover")) return new Response("", { status: 404 });
+    if (url.endsWith("/ipfs/QmCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"))
+      return new Response("", { status: 404 });
     if (url.endsWith(`/ipfs/DIRCID/${PLAYER_FILE_NAME}`)) {
       const body = (f.readBack ?? "same") === "same" ? pinnedHtml : f.readBack!;
       return new Response(body, {
@@ -256,7 +269,7 @@ function fake(f: Fake) {
 }
 
 const req = {
-  baseUri: "ipfs://BASE",
+  baseUri: "ipfs://QmBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
   masterTokenId: 6n,
   licenceId: 1000001n,
   collector: true,
@@ -280,6 +293,96 @@ const req = {
   ok("the page pinned names the artist", f.html().includes("Earvin Gallardo"));
 }
 
+// ---------------------------------------------------- where it may fetch from
+//
+// Everything fetched is named by metadata an artist wrote. Only IPFS content, only through our
+// own gateway, never following a redirect.
+
+const GOOD = "Qm" + "P".repeat(44);
+const gw = (u: string) => ipfsGatewayUrl(u, "gw.example");
+ok(
+  "ipfs:// resolves to our gateway",
+  gw(`ipfs://${GOOD}`) === `https://gw.example/ipfs/${GOOD}`,
+);
+ok(
+  "a path under a cid is kept",
+  gw(`ipfs://${GOOD}/card/a.html`) ===
+    `https://gw.example/ipfs/${GOOD}/card/a.html`,
+);
+ok(
+  "our own gateway url is accepted",
+  gw(`https://gw.example/ipfs/${GOOD}`) === `https://gw.example/ipfs/${GOOD}`,
+);
+for (const bad of [
+  "https://169.254.169.254/latest/meta-data",
+  "http://localhost:6379/",
+  `https://evil.example/ipfs/${GOOD}`,
+  `https://gw.example.evil.example/ipfs/${GOOD}`,
+  `https://gw.example@evil.example/ipfs/${GOOD}`,
+  "ipfs://not-a-cid",
+  `ipfs://${GOOD}/../../etc/passwd`,
+  `ipfs://${GOOD}?x=https://evil.example`,
+  `ipfs://${GOOD}#frag`,
+  "file:///etc/passwd",
+  "",
+]) {
+  ok(`refuses ${bad || "(empty)"}`, gw(bad) === null, String(gw(bad)));
+}
+ok(
+  "refuses everything with no gateway configured",
+  ipfsGatewayUrl(`ipfs://${GOOD}`, "") === null,
+);
+
+{
+  const f = fake({});
+  await soundCardUri(req, f.deps);
+  const gets = f.calls.filter((c) => c.method === "GET");
+  ok(
+    "every GET goes to our gateway",
+    gets.length >= 3 &&
+      gets.every((c) => c.url.startsWith("https://gw.example/ipfs/")),
+    gets.map((c) => c.url).join(", "),
+  );
+  ok(
+    "no GET follows a redirect",
+    gets.every((c) => c.redirect === "error"),
+  );
+}
+{
+  const f = fake({});
+  const uri = await soundCardUri(
+    { ...req, baseUri: "https://169.254.169.254/latest" },
+    f.deps,
+  );
+  ok(
+    "a non-IPFS base uri is never fetched",
+    uri === "" && f.calls.length === 0,
+    `${uri} after ${f.calls.length} calls`,
+  );
+}
+{
+  const f = fake({
+    meta: { ...base, animation_url: "http://localhost:6379/" },
+  });
+  const uri = await soundCardUri(req, f.deps);
+  ok(
+    "a preview address outside IPFS is never fetched, and there is no card",
+    uri === "" && !f.calls.some((c) => c.url.includes("localhost")),
+  );
+}
+{
+  const f = fake({
+    meta: { ...base, image: "https://internal.example/admin.png" },
+  });
+  const uri = await soundCardUri(req, f.deps);
+  ok(
+    "a cover address outside IPFS is never fetched; the card is built without a cover",
+    uri === "ipfs://JSONCID" &&
+      !f.calls.some((c) => c.url.includes("internal.example")),
+    uri,
+  );
+}
+
 const refusals: [string, Fake, Partial<SoundCardDeps>?][] = [
   [
     "player reads back altered",
@@ -293,7 +396,12 @@ const refusals: [string, Fake, Partial<SoundCardDeps>?][] = [
   ["pinning the metadata fails", { pinJsonStatus: 401 }],
   [
     "base metadata has no preview",
-    { meta: { name: "x", image: "ipfs://cover" } },
+    {
+      meta: {
+        name: "x",
+        image: "ipfs://QmCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+      },
+    },
   ],
   ["preview is missing", { audio: null }],
   ["preview is not audio", { audio: b("<!DOCTYPE html><html></html>") }],

@@ -51,6 +51,8 @@ export const MAX_COVER_SOURCE_BYTES = 8 * 1024 * 1024;
 /** The whole budget for building a card. Past this the sale goes ahead without one. */
 const DEADLINE_MS = 25_000;
 const FETCH_TIMEOUT_MS = 8_000;
+/** A metadata document is a few kilobytes. This is generous, and still a bound. */
+const MAX_METADATA_BYTES = 256 * 1024;
 
 export const PLAYER_FILE_NAME = "player.html";
 
@@ -216,7 +218,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
   function now() { return el ? el.currentTime : ctx ? ctx.currentTime - startedAt : 0; }
   function tick() { pos = now(); draw(pos); if (playing) raf = requestAnimationFrame(tick); }
   function setState(on) { playing = on; btn.textContent = on ? "Stop" : "Play"; btn.setAttribute("aria-pressed", String(on)); }
-  function finish() { cancelAnimationFrame(raf); setState(false); pos = dur; draw(dur); }
+  function finish() { cancelAnimationFrame(raf); el = null; src = null; setState(false); pos = dur; draw(dur); }
   function stop() {
     cancelAnimationFrame(raf);
     if (src) { src.onended = null; try { src.stop(); } catch (e) {} src = null; }
@@ -337,10 +339,63 @@ export interface SoundCardRequest {
   artistName?: string;
 }
 
-function toGatewayUrl(uri: string, gateway: string): string {
-  return uri.startsWith("ipfs://")
-    ? `https://${gateway}/ipfs/${uri.slice("ipfs://".length)}`
-    : uri;
+const CID = /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,})$/;
+const IPFS_PATH = /^(\/[A-Za-z0-9._~-]+)*$/;
+
+/**
+ * The gateway URL for a piece of IPFS content, or null for anything else.
+ *
+ * Every address this file fetches comes out of metadata an artist wrote: the collector
+ * pointer, the preview, the cover. Fetching whatever is written there would let a master's
+ * metadata aim this server at any host it can reach, on a buyer's click. So the only things
+ * fetched are IPFS content ids, and only through our own gateway; a full URL is accepted only
+ * if it already is that gateway. Redirects are refused for the same reason.
+ */
+export function ipfsGatewayUrl(uri: string, gateway: string): string | null {
+  if (!gateway || typeof uri !== "string") return null;
+  let rest: string;
+  const own = `https://${gateway}/ipfs/`;
+  if (uri.startsWith("ipfs://")) rest = uri.slice("ipfs://".length);
+  else if (uri.startsWith(own)) rest = uri.slice(own.length);
+  else return null;
+  const slash = rest.indexOf("/");
+  const cid = slash === -1 ? rest : rest.slice(0, slash);
+  const path = slash === -1 ? "" : rest.slice(slash);
+  if (!CID.test(cid) || !IPFS_PATH.test(path)) return null;
+  // Dots are legal in a file name, so the pattern allows them; a segment made only of dots
+  // would walk out from under the content id once the gateway normalised the URL.
+  if (path.split("/").some((seg) => seg === "." || seg === "..")) return null;
+  return `${own}${cid}${path}`;
+}
+
+/** The body, or null once it passes `maxBytes`. Stops reading there; a header can lie. */
+async function readCapped(
+  res: Response,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const declared = Number(res.headers.get("content-length") ?? "0");
+  if (declared > maxBytes || !res.body) return null;
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  if (total === 0) return null;
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
 }
 
 async function fetchBytes(
@@ -348,16 +403,14 @@ async function fetchBytes(
   uri: string,
   maxBytes: number,
 ): Promise<Uint8Array | null> {
-  const url = toGatewayUrl(uri, deps.gateway);
-  if (!url.startsWith("https://")) return null;
+  const url = ipfsGatewayUrl(uri, deps.gateway);
+  if (!url) return null;
   const res = await deps.fetchImpl(url, {
+    redirect: "error",
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!res.ok) return null;
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > maxBytes) return null;
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  return bytes.length > 0 && bytes.length <= maxBytes ? bytes : null;
+  return readCapped(res, maxBytes);
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -407,15 +460,10 @@ async function build(
   const log = deps.log ?? (() => {});
   if (!deps.pinataJwt || !deps.gateway || !req.baseUri) return "";
 
-  const metaRes = await deps.fetchImpl(
-    toGatewayUrl(req.baseUri, deps.gateway),
-    {
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    },
-  );
-  if (!metaRes.ok) return "";
-  const base = (await metaRes.json()) as TokenMetadata;
-  if (!base || typeof base !== "object") return "";
+  const metaBytes = await fetchBytes(deps, req.baseUri, MAX_METADATA_BYTES);
+  if (!metaBytes) return "";
+  const base = JSON.parse(new TextDecoder().decode(metaBytes)) as TokenMetadata;
+  if (!base || typeof base !== "object" || Array.isArray(base)) return "";
 
   const previewUri =
     typeof base.animation_url === "string" ? base.animation_url : "";
@@ -469,6 +517,7 @@ async function build(
   // Read it back before it becomes permanent. This is the check that the path Pinata gave the
   // file is the path we are about to write on-chain, and that it is served as a page.
   const check = await deps.fetchImpl(playerUrl, {
+    redirect: "error",
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   const served = check.ok ? await check.text() : "";
