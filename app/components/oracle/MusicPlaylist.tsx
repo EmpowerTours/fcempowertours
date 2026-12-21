@@ -429,7 +429,9 @@ const MusicPlaylistComponent: React.FC<MusicPlaylistProps> = ({
                 if (metadataRes.ok) {
                   const metadata = await metadataRes.json();
                   const audioUrl = resolveIPFS(
-                    metadata.animation_url || metadata.audio_url || "",
+                    // `audio_url` first: a collector edition's `animation_url` is its
+                    // sound-card page (lib/sound-card.ts), which an <audio> cannot play.
+                    metadata.audio_url || metadata.animation_url || "",
                   );
 
                   if (audioUrl) {

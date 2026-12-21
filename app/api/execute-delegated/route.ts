@@ -6,6 +6,7 @@ import {
   readCollectorTokenUri,
   readMasterPrice,
 } from "@/lib/contract-generation";
+import { soundCardUri } from "@/lib/sound-card";
 import {
   deserializeMintRequest,
   describeMintRequestMismatch,
@@ -1746,6 +1747,7 @@ ${params.countryCode || "US"} ${params.countryName || "United States"}
         // ✅ Check if it's an art NFT first for proper logging + self-purchase prevention
         let isPurchaseArtNFT = false;
         let nftArtistAddress: string | null = null;
+        let purchaseArtistName = "";
         try {
           // Read the type and artist from the contracts. This used to query the indexer, and
           // `nftArtistAddress` gates the self-purchase guard below — so a stale indexer left the
@@ -1757,6 +1759,7 @@ ${params.countryCode || "US"} ${params.countryName || "United States"}
           if (track) {
             isPurchaseArtNFT = track.isArt === true;
             nftArtistAddress = track.artist?.toLowerCase() || null;
+            purchaseArtistName = track.artistName ?? "";
           }
         } catch {
           console.warn("Could not check purchase NFT type, assuming music");
@@ -2089,6 +2092,68 @@ ${params.countryCode || "US"} ${params.countryName || "United States"}
               })) as string;
             } catch {
               // A master with no URI still sells; the licence just carries none.
+            }
+          }
+
+          // Every licence of a track gets its own playable card, built now because the uri
+          // is written once and never again. See lib/sound-card.ts for why every failure
+          // there falls back to `licenceUri` instead of stopping the sale.
+          //
+          // Standard licences are included on purpose: a card costs one pinned page per sale
+          // and nothing on-chain, and limiting it to collector editions left most buyers with
+          // a token that shows a still cover.
+          //
+          // Off unless SOUND_CARD_EDITIONS is "true": a card is permanent on a token somebody
+          // paid for, so it is switched on deliberately, after one has been seen working on a
+          // real licence, not by a deploy.
+          if (
+            !isPurchaseArtNFT &&
+            licenceUri &&
+            process.env.SOUND_CARD_EDITIONS === "true"
+          ) {
+            const cardUri = await soundCardUri(
+              {
+                baseUri: licenceUri,
+                masterTokenId: BigInt(tokenId),
+                licenceId: expectedLicenseId,
+                collector: buyingCollector,
+                artistName: purchaseArtistName,
+              },
+              {
+                fetchImpl: fetch,
+                pinataJwt: process.env.PINATA_JWT ?? "",
+                gateway:
+                  process.env.PINATA_GATEWAY ||
+                  process.env.NEXT_PUBLIC_PINATA_GATEWAY ||
+                  // Same default as app/api/upload: with neither variable set the card
+                  // would be skipped on every sale, silently.
+                  "harlequin-used-hare-224.mypinata.cloud",
+                log: (m) => console.warn(`[SoundCard] ${m}`),
+                // The collector cover is a multi-megabyte PNG; the card wants a small disc.
+                shrinkCover: async (bytes) => {
+                  try {
+                    const { default: sharp } = await import("sharp");
+                    return new Uint8Array(
+                      await sharp(bytes)
+                        .resize(512, 512, { fit: "cover" })
+                        .jpeg({ quality: 80 })
+                        .toBuffer(),
+                    );
+                  } catch {
+                    return null;
+                  }
+                },
+              },
+            );
+            if (cardUri) {
+              console.log(
+                `[SoundCard] licence ${expectedLicenseId} carries ${cardUri}`,
+              );
+              licenceUri = cardUri;
+            } else {
+              console.warn(
+                `[SoundCard] no card for licence ${expectedLicenseId}; selling with ${licenceUri}`,
+              );
             }
           }
 
