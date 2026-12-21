@@ -2001,15 +2001,18 @@ ${params.countryCode || "US"} ${params.countryName || "United States"}
             }
           }
 
-          // A collector edition of a track gets its own playable card, built now because the
-          // uri is written once and never again. See lib/sound-card.ts for why every failure
+          // Every licence of a track gets its own playable card, built now because the uri
+          // is written once and never again. See lib/sound-card.ts for why every failure
           // there falls back to `licenceUri` instead of stopping the sale.
+          //
+          // Standard licences are included on purpose: a card costs one pinned page per sale
+          // and nothing on-chain, and limiting it to collector editions left most buyers with
+          // a token that shows a still cover.
           //
           // Off unless SOUND_CARD_EDITIONS is "true": a card is permanent on a token somebody
           // paid for, so it is switched on deliberately, after one has been seen working on a
-          // real edition, not by a deploy.
+          // real licence, not by a deploy.
           if (
-            buyingCollector &&
             !isPurchaseArtNFT &&
             licenceUri &&
             process.env.SOUND_CARD_EDITIONS === "true"
@@ -2019,6 +2022,7 @@ ${params.countryCode || "US"} ${params.countryName || "United States"}
                 baseUri: licenceUri,
                 masterTokenId: BigInt(tokenId),
                 licenceId: expectedLicenseId,
+                collector: buyingCollector,
                 artistName: purchaseArtistName,
               },
               {
@@ -2047,12 +2051,12 @@ ${params.countryCode || "US"} ${params.countryName || "United States"}
             );
             if (cardUri) {
               console.log(
-                `[SoundCard] edition ${expectedLicenseId} carries ${cardUri}`,
+                `[SoundCard] licence ${expectedLicenseId} carries ${cardUri}`,
               );
               licenceUri = cardUri;
             } else {
               console.warn(
-                `[SoundCard] no card for edition ${expectedLicenseId}; selling with ${licenceUri}`,
+                `[SoundCard] no card for licence ${expectedLicenseId}; selling with ${licenceUri}`,
               );
             }
           }

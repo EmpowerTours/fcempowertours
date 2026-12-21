@@ -1,5 +1,5 @@
 /**
- * Pins `lib/sound-card.ts`: the page a collector edition carries forever.
+ * Pins `lib/sound-card.ts`: the page a licence carries forever.
  *
  * Run: `node --experimental-strip-types tools/verify-sound-card.ts`
  *
@@ -50,6 +50,7 @@ const input: SoundCardInput = {
   artist: "<b>Artist</b>",
   masterTokenId: "6",
   licenceId: "1000001",
+  collector: true,
   audioBase64: "UklGRgAAAABXQVZF",
   audioMime: "audio/wav",
   coverDataUrl: "",
@@ -115,6 +116,7 @@ const base = {
 };
 const doc = buildEditionMetadata(base, {
   licenceId: "1000001",
+  collector: true,
   playerUrl: "https://gw.example/ipfs/DIR/player.html",
 });
 ok(
@@ -137,6 +139,32 @@ ok(
 ok(
   "base document is not mutated",
   base.animation_url === "ipfs://preview" && base.attributes.length === 2,
+);
+
+// A standard licence is not an "edition", and must not be labelled or traited as one.
+const std = buildEditionMetadata(base, {
+  licenceId: "1000002",
+  collector: false,
+  playerUrl: "https://gw.example/ipfs/DIR/player.html",
+});
+const stdTraits = (
+  std.attributes as { trait_type: string; value: string }[]
+).filter((a) => a.trait_type === "Licence");
+ok(
+  "a standard licence carries a Licence trait with its id",
+  stdTraits.length === 1 && stdTraits[0].value === "1000002",
+);
+const stdHtml = buildSoundCardHtml({ ...input, collector: false });
+const stdBlock =
+  /<script id="d" type="application\/json">([\s\S]*?)<\/script>/.exec(stdHtml);
+ok(
+  "the page is told whether it is a collector edition",
+  parsed.k === (true as unknown) &&
+    (stdBlock ? JSON.parse(stdBlock[1]).k : null) === false,
+);
+ok(
+  "the page labels the two kinds differently",
+  html.includes('"ED. "') && html.includes('"NO. "'),
 );
 
 // ------------------------------------------------------------------ sniffing
@@ -231,6 +259,7 @@ const req = {
   baseUri: "ipfs://BASE",
   masterTokenId: 6n,
   licenceId: 1000001n,
+  collector: true,
   artistName: "Earvin Gallardo",
 };
 
@@ -302,7 +331,14 @@ ok(
   'only behind SOUND_CARD_EDITIONS === "true"',
   /process\.env\.SOUND_CARD_EDITIONS\s*===\s*"true"/.test(guard),
 );
-ok("only for collector editions", /buyingCollector\s*&&/.test(guard));
+ok(
+  "for every licence of a track, not only collector editions",
+  !/buyingCollector\s*&&/.test(guard),
+);
+ok(
+  "the route tells the card which kind of licence it is",
+  /collector:\s*buyingCollector/.test(route.slice(call, call + 400)),
+);
 ok("never for art", /!isPurchaseArtNFT/.test(guard));
 ok(
   "the card replaces the uri only when one came back",

@@ -1,9 +1,9 @@
 /**
- * The sound card: a collector edition that plays its hook and draws a pattern nobody else has.
+ * The sound card: a licence that plays its hook and draws a pattern nobody else has.
  *
  * ## What this produces
  *
- * One self-contained HTML page per collector edition — the 3-second preview embedded as bytes,
+ * One self-contained HTML page per licence, standard or collector — the 3-second preview embedded as bytes,
  * a loudness ring drawn from that audio, and engraved bands seeded by the licence id — plus a
  * metadata document whose `animation_url` points at it. Marketplaces that support HTML media
  * (OpenSea runs it in `<iframe sandbox="allow-scripts">`) show a playable card instead of a
@@ -61,6 +61,8 @@ export interface SoundCardInput {
   artist: string;
   masterTokenId: string;
   licenceId: string;
+  /** Collector editions are labelled as editions; a standard licence as a numbered licence. */
+  collector: boolean;
   audioBase64: string;
   audioMime: string;
   /** A complete `data:image/...;base64,` URL, or "" for no cover. */
@@ -86,6 +88,7 @@ export function buildSoundCardHtml(input: SoundCardInput): string {
     r: input.artist,
     s: input.masterTokenId,
     e: input.licenceId,
+    k: input.collector,
     a: input.audioBase64,
     m: input.audioMime,
     c: input.coverDataUrl,
@@ -129,7 +132,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 
   function num(s) { return String(s).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ","); }
   document.getElementById("tl").textContent = D.t;
-  document.getElementById("tr").textContent = "ED. " + num(D.e);
+  document.getElementById("tr").textContent = (D.k ? "ED. " : "NO. ") + num(D.e);
   document.getElementById("bl").textContent = D.r || ("MASTER " + D.s);
 
   var cover = null;
@@ -267,21 +270,19 @@ export interface TokenMetadata {
  */
 export function buildEditionMetadata(
   base: TokenMetadata,
-  opts: { licenceId: string; playerUrl: string },
+  opts: { licenceId: string; playerUrl: string; collector: boolean },
 ): TokenMetadata {
   const { collector_token_uri: _pointer, ...rest } = base;
+  const trait = opts.collector ? "Edition" : "Licence";
   const attributes = Array.isArray(base.attributes)
     ? base.attributes.filter(
-        (a) => (a as { trait_type?: unknown })?.trait_type !== "Edition",
+        (a) => (a as { trait_type?: unknown })?.trait_type !== trait,
       )
     : [];
   const doc: TokenMetadata = {
     ...rest,
     animation_url: opts.playerUrl,
-    attributes: [
-      ...attributes,
-      { trait_type: "Edition", value: opts.licenceId },
-    ],
+    attributes: [...attributes, { trait_type: trait, value: opts.licenceId }],
   };
   if (typeof base.animation_url === "string" && base.animation_url) {
     doc.audio_url = base.animation_url;
@@ -328,10 +329,11 @@ export interface SoundCardDeps {
 }
 
 export interface SoundCardRequest {
-  /** The uri the edition would otherwise carry: collector artwork, or the master's own. */
+  /** The uri the licence would otherwise carry: collector artwork, or the master's own. */
   baseUri: string;
   masterTokenId: bigint;
   licenceId: bigint;
+  collector: boolean;
   artistName?: string;
 }
 
@@ -454,6 +456,7 @@ async function build(
     artist: req.artistName ?? "",
     masterTokenId: req.masterTokenId.toString(),
     licenceId,
+    collector: req.collector,
     audioBase64: toBase64(audio),
     audioMime,
     coverDataUrl,
@@ -477,13 +480,17 @@ async function build(
 
   const jsonCid = await pinJson(
     deps,
-    buildEditionMetadata(base, { licenceId, playerUrl }),
+    buildEditionMetadata(base, {
+      licenceId,
+      playerUrl,
+      collector: req.collector,
+    }),
   );
   return jsonCid ? `ipfs://${jsonCid}` : "";
 }
 
 /**
- * The uri a collector edition should be minted with, or "" to use the caller's own.
+ * The uri a licence should be minted with, or "" to use the caller's own.
  *
  * Never throws and never runs past {@link DEADLINE_MS}.
  */
