@@ -20,7 +20,7 @@
  *
  * The uri is permanent and the buyer is paying. A broken card on a sold edition cannot be
  * repaired, and a card that blocks the sale is worse than no card. So anything short of a
- * player that was pinned AND fetched back as `text/html` from the gateway returns "", and the
+ * player that was pinned AND seen listed in its folder under its name returns "", and the
  * caller sells the edition with the artwork uri it would have used anyway.
  *
  * ## Why the page makes no network requests
@@ -417,10 +417,15 @@ function toBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
 }
 
+/**
+ * Pin the page inside a folder and return the folder's content id, or "".
+ *
+ * A path, not a bare name: Pinata pins `card/player.html` as a folder holding `player.html`,
+ * so the page has an address ending in `.html`. A bare content id has no name a marketplace
+ * could recognise as a page. The reply must itself say it is a folder.
+ */
 async function pinPlayer(deps: SoundCardDeps, html: string, name: string) {
   const form = new FormData();
-  // A path, not a bare name: Pinata pins `card/player.html` as a directory, so the gateway
-  // serves the page under a `.html` name and with a `text/html` type. A bare CID has neither.
   form.append(
     "file",
     new Blob([html], { type: "text/html" }),
@@ -434,8 +439,42 @@ async function pinPlayer(deps: SoundCardDeps, html: string, name: string) {
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS * 2),
   });
   if (!res.ok) return "";
-  const body = (await res.json()) as { IpfsHash?: unknown };
-  return typeof body.IpfsHash === "string" ? body.IpfsHash : "";
+  const body = (await res.json()) as { IpfsHash?: unknown; MimeType?: unknown };
+  if (typeof body.IpfsHash !== "string" || !CID.test(body.IpfsHash)) return "";
+  if (body.MimeType !== "directory") return "";
+  return body.IpfsHash;
+}
+
+/**
+ * Whether the folder we pinned really lists the page under the name we are about to write
+ * on-chain.
+ *
+ * ## Why the page itself is not fetched back
+ *
+ * It used to be, and the first real purchase with cards on (licence 1000008, 2026-12-22) got
+ * no card because of it. Pinata refuses to serve HTML from a `*.mypinata.cloud` gateway:
+ * "This content cannot be served through gateways with a *.mypinata.cloud subdomain. Please
+ * add a custom domain." The pin was correct; the read-back could never succeed, and an https
+ * link to that gateway could never have played anywhere.
+ *
+ * So the licence points at `ipfs://<folder>/player.html`, which no single gateway owns, and
+ * the check asks the one question still open after pinning: is the file in that folder under
+ * that name. The bytes need no second look — the content id is a hash of them. The folder
+ * listing is the gateway's own page (not our HTML), so it is served, and it links each entry
+ * as `/ipfs/<folder>/<name>`.
+ */
+async function folderListsPlayer(deps: SoundCardDeps, dirCid: string) {
+  const res = await deps.fetchImpl(`https://${deps.gateway}/ipfs/${dirCid}/`, {
+    redirect: "error",
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
+  if (!res.ok) return `listing answered ${res.status}`;
+  const listing = await readCapped(res, 256 * 1024);
+  if (!listing) return "listing was empty or too large";
+  const text = new TextDecoder().decode(listing);
+  return text.includes(`href="/ipfs/${dirCid}/${PLAYER_FILE_NAME}"`)
+    ? ""
+    : "listing does not name the page";
 }
 
 async function pinJson(deps: SoundCardDeps, doc: TokenMetadata) {
@@ -512,18 +551,12 @@ async function build(
 
   const dirCid = await pinPlayer(deps, html, `sound-card-${licenceId}`);
   if (!dirCid) return "";
-  const playerUrl = `https://${deps.gateway}/ipfs/${dirCid}/${PLAYER_FILE_NAME}`;
+  const playerUrl = `ipfs://${dirCid}/${PLAYER_FILE_NAME}`;
 
-  // Read it back before it becomes permanent. This is the check that the path Pinata gave the
-  // file is the path we are about to write on-chain, and that it is served as a page.
-  const check = await deps.fetchImpl(playerUrl, {
-    redirect: "error",
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  const served = check.ok ? await check.text() : "";
-  const type = check.headers.get("content-type") ?? "";
-  if (served !== html || !type.includes("text/html")) {
-    log(`pinned player did not read back as the page we built (${type})`);
+  // Nothing becomes permanent until the folder is seen to hold the page under that name.
+  const problem = await folderListsPlayer(deps, dirCid);
+  if (problem) {
+    log(`pinned player could not be confirmed in ${dirCid}: ${problem}`);
     return "";
   }
 
