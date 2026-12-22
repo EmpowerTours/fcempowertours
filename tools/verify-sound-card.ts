@@ -197,11 +197,15 @@ interface Fake {
   audio?: Uint8Array | null;
   pinFileStatus?: number;
   pinJsonStatus?: number;
-  /** What the gateway serves for the pinned player: "same", or a body of its own. */
-  readBack?: "same" | string;
-  readBackType?: string;
+  /** What Pinata says it pinned. A bare file is not a folder and has no `.html` address. */
+  pinMime?: string;
+  /** What the gateway's folder listing names, or a status when it does not answer 200. */
+  listed?: string;
+  listingStatus?: number;
   throwOn?: string;
 }
+
+const DIR = "QmDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD";
 
 function fake(f: Fake) {
   const calls: { url: string; method: string; redirect?: string }[] = [];
@@ -223,9 +227,13 @@ function fake(f: Fake) {
         file.name === `card/${PLAYER_FILE_NAME}`,
         file.name,
       );
-      return new Response(JSON.stringify({ IpfsHash: "DIRCID" }), {
-        status: f.pinFileStatus ?? 200,
-      });
+      return new Response(
+        JSON.stringify({
+          IpfsHash: DIR,
+          MimeType: f.pinMime ?? "directory",
+        }),
+        { status: f.pinFileStatus ?? 200 },
+      );
     }
     if (url.endsWith("/pinJSONToIPFS")) {
       // A refused pin stored nothing, so it must not count as pinned here either.
@@ -244,14 +252,20 @@ function fake(f: Fake) {
     }
     if (url.endsWith("/ipfs/QmCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"))
       return new Response("", { status: 404 });
-    if (url.endsWith(`/ipfs/DIRCID/${PLAYER_FILE_NAME}`)) {
-      const body = (f.readBack ?? "same") === "same" ? pinnedHtml : f.readBack!;
-      return new Response(body, {
-        status: 200,
-        headers: {
-          "content-type": f.readBackType ?? "text/html; charset=utf-8",
+    // The page itself: the real gateway refuses HTML on a *.mypinata.cloud host. Nothing may
+    // depend on fetching it.
+    if (url.endsWith(`/ipfs/${DIR}/${PLAYER_FILE_NAME}`)) {
+      return new Response("This content cannot be served", { status: 403 });
+    }
+    if (url.endsWith(`/ipfs/${DIR}/`)) {
+      const name = f.listed ?? PLAYER_FILE_NAME;
+      return new Response(
+        `<table><tr><td><a href="/ipfs/${DIR}/${name}" rel="keep-params">${name}</a></td></tr></table>`,
+        {
+          status: f.listingStatus ?? 200,
+          headers: { "content-type": "text/html" },
         },
-      });
+      );
     }
     return new Response("", { status: 404 });
   };
@@ -281,9 +295,8 @@ const req = {
   const uri = await soundCardUri(req, f.deps);
   ok("happy path returns the metadata uri", uri === "ipfs://JSONCID", uri);
   ok(
-    "the metadata pinned points at the player by file name",
-    f.json()?.animation_url ===
-      `https://gw.example/ipfs/DIRCID/${PLAYER_FILE_NAME}`,
+    "the metadata pinned points at the player by ipfs:// address and file name",
+    f.json()?.animation_url === `ipfs://${DIR}/${PLAYER_FILE_NAME}`,
     String(f.json()?.animation_url),
   );
   ok(
@@ -291,6 +304,19 @@ const req = {
     f.html().includes('"t":"Ganado"'),
   );
   ok("the page pinned names the artist", f.html().includes("Earvin Gallardo"));
+  // Licence 1000008 got no card because the build fetched the page back and Pinata's gateway
+  // will not serve HTML. The build must work without ever asking for it.
+  ok(
+    "the page itself is never fetched back from the gateway",
+    !f.calls.some((c) => c.url.endsWith(`/${PLAYER_FILE_NAME}`)),
+  );
+  ok(
+    "the folder listing is read without following redirects",
+    f.calls.some(
+      (c) =>
+        c.url === `https://gw.example/ipfs/${DIR}/` && c.redirect === "error",
+    ),
+  );
 }
 
 // ---------------------------------------------------- where it may fetch from
@@ -384,14 +410,9 @@ ok(
 }
 
 const refusals: [string, Fake, Partial<SoundCardDeps>?][] = [
-  [
-    "player reads back altered",
-    { readBack: "<html>someone else's page</html>" },
-  ],
-  [
-    "player is served as a download, not a page",
-    { readBackType: "application/octet-stream" },
-  ],
+  ["Pinata pinned a bare file, not a folder", { pinMime: "text/html" }],
+  ["the folder lists some other file", { listed: "index.html" }],
+  ["the folder listing does not answer", { listingStatus: 404 }],
   ["pinning the player fails", { pinFileStatus: 500 }],
   ["pinning the metadata fails", { pinJsonStatus: 401 }],
   [
