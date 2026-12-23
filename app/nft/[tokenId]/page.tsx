@@ -152,7 +152,8 @@ export default function NFTPage() {
           // The name is resolved server-side by /api/catalogue, which runs the full order:
           // Farcaster username -> ProfileRegistry name -> shortened address. Resolving it here
           // would have skipped the registry step, which is the only one a wallet-only artist has.
-          const displayArtist = nft.artistName || nft.artist || "Unknown Artist";
+          const displayArtist =
+            nft.artistName || nft.artist || "Unknown Artist";
 
           setNftData({
             tokenId: String(nft.tokenId),
