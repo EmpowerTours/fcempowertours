@@ -4,9 +4,10 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { createPublicClient, http, Address } from "viem";
 import { monadTestnet } from "@/app/chains";
-import { useAccount } from "wagmi";
-import { useFarcasterContext } from "@/app/hooks/useFarcasterContext";
-import { useBotCommand } from "@/app/hooks/useBotCommand";
+import { useWalletContext } from "@/app/hooks/useWalletContext";
+import { useActionAuth } from "@/app/hooks/useActionAuth";
+import { ensureDelegationCovers } from "@/lib/ensure-delegation-covers";
+import ConnectWalletButton from "@/app/components/ConnectWalletButton";
 
 interface NFTData {
   tokenId: string;
@@ -78,10 +79,17 @@ async function resolveFidFromWallet(
 export default function NFTPage() {
   const params = useParams();
   const tokenId = params.tokenId as string;
-  const { walletAddress, isMobile, requestWallet } = useFarcasterContext();
-  // Non-Farcaster visitors identify by their connected browser wallet.
-  const { address: connectedAddress } = useAccount();
-  const { executeCommand, loading: commandLoading } = useBotCommand();
+  // The same identity and auth the main page (/oracle) buys with, so both pages agree on who
+  // the visitor is.
+  //
+  // This page used to read useFarcasterContext directly. Its "Connect Wallet" button called
+  // requestWallet(), which returns at once outside a Farcaster client, and the page decided
+  // whether to show the buy button from Farcaster's address alone. In a plain browser the
+  // button did nothing and a connected wallet was ignored — on the page every shared link and
+  // every OpenSea visitor lands on (found 2026-12-21).
+  // tools/verify-token-page-works-in-a-browser.ts keeps it from coming back.
+  const { walletAddress, isFarcaster, fid } = useWalletContext();
+  const authFor = useActionAuth();
 
   const [nftData, setNftData] = useState<NFTData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -290,13 +298,11 @@ export default function NFTPage() {
   };
 
   const handleBuyLicense = async () => {
-    // Farcaster's wallet when in the mini app, otherwise the browser-connected
-    // one. requestWallet() only means anything inside a Farcaster client.
-    const buyerAddress = walletAddress || connectedAddress;
+    const buyerAddress = walletAddress;
 
     if (!buyerAddress) {
-      alert("Please connect your wallet first");
-      await requestWallet();
+      setPurchaseStatus("error");
+      setPurchaseMessage("Connect your wallet to buy.");
       return;
     }
 
@@ -318,18 +324,35 @@ export default function NFTPage() {
       console.log("🎵 Song:", nftData?.name);
       console.log("💰 Price:", nftData?.price, "WMON");
 
-      const command = `buy_music ${tokenId}`;
-      console.log("🤖 Executing command:", command);
-
-      // Buying spends WMON, so a non-Farcaster buyer signs to prove they own
-      // the address. No-op inside the mini app, which uses Quick Auth.
-      const result = await executeCommand(command, { requireWalletAuth: true });
-
-      console.log("📤 Full purchase result:", result);
-      console.log("📊 Result keys:", Object.keys(result));
-      console.log("✔️ Success flag:", result?.success);
-      console.log("📝 Message:", result?.message);
-      console.log("🚨 Error:", result?.error);
+      // The route the main page calls, not /api/bot-command: one purchase path to keep
+      // working. buy_music serves art too; the route reads the NFT's type from the contract.
+      // A delegation issued before buy_music was covered would 403 silently, so repair it
+      // first — that is the one wallet prompt a new visitor sees.
+      await ensureDelegationCovers(
+        buyerAddress,
+        "buy_music",
+        authFor,
+        fid,
+        (m) => setPurchaseMessage(`⏳ ${m}`),
+      );
+      const response = await fetch("/api/execute-delegated", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(await authFor("execute-delegated:buy_music", buyerAddress)),
+        },
+        body: JSON.stringify({
+          action: "buy_music",
+          userAddress: buyerAddress,
+          fid: fid || 0,
+          params: { tokenId },
+        }),
+      });
+      const result = (await response.json()) as {
+        success?: boolean;
+        error?: string;
+        message?: string;
+      };
 
       if (result?.success === true) {
         setPurchaseStatus("success");
@@ -633,12 +656,7 @@ export default function NFTPage() {
               <p className="text-yellow-300 text-sm mb-3">
                 📱 Connect your wallet to purchase
               </p>
-              <button
-                onClick={requestWallet}
-                className="w-full px-4 py-3 bg-yellow-600 hover:bg-yellow-700 text-white rounded-lg font-bold transition-all"
-              >
-                🔗 Connect Wallet
-              </button>
+              <ConnectWalletButton />
             </div>
           ) : walletAddress.toLowerCase() ===
             nftData.artistAddress.toLowerCase() ? (
@@ -650,12 +668,10 @@ export default function NFTPage() {
           ) : (
             <button
               onClick={handleBuyLicense}
-              disabled={
-                buying || commandLoading || purchaseStatus === "loading"
-              }
+              disabled={buying || purchaseStatus === "loading"}
               className="w-full px-6 py-4 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-lg rounded-xl transition-all active:scale-95"
             >
-              {buying || commandLoading || purchaseStatus === "loading" ? (
+              {buying || purchaseStatus === "loading" ? (
                 <>⏳ Processing...</>
               ) : (
                 <>{isArt ? "🎨 Purchase Artwork" : "💎 Purchase License"}</>
@@ -664,7 +680,7 @@ export default function NFTPage() {
           )}
 
           {/* Mobile Info */}
-          {isMobile && walletAddress && (
+          {isFarcaster && walletAddress && (
             <p className="text-gray-400 text-xs text-center">
               📱 Transaction will use your Farcaster custody address
             </p>
