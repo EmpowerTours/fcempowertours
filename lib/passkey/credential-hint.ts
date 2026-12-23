@@ -91,6 +91,16 @@ function readCookie(): CredentialHint | undefined {
   }
 }
 
+function readLocal(): CredentialHint | undefined {
+  try {
+    const raw = localStorage.getItem(LOCAL_KEY);
+    return raw === null ? undefined : asHint(JSON.parse(raw));
+  } catch {
+    // Private mode can refuse storage; the cookie may still answer.
+    return undefined;
+  }
+}
+
 function writeCookie(hint: CredentialHint, rpId: string): void {
   if (typeof document === "undefined") return;
   const domain = cookieDomain(rpId);
@@ -119,16 +129,24 @@ function writeCookie(hint: CredentialHint, rpId: string): void {
  */
 export function storedCredentialHint(rpId: string): CredentialHint | undefined {
   const shared = readCookie();
-  try {
-    const raw = localStorage.getItem(LOCAL_KEY);
-    const local = raw === null ? undefined : asHint(JSON.parse(raw));
-    if (local) {
-      if (!shared) writeCookie(local, rpId);
-      return local;
-    }
-  } catch {
-    // Private mode can refuse storage; the cookie may still answer.
+  const local = readLocal();
+  if (local) {
+    if (!shared) writeCookie(local, rpId);
+    return local;
   }
+  return shared;
+}
+
+/**
+ * The passkey a sibling EmpowerTours app (hunt, usually) left in the shared cookie, but ONLY when
+ * it differs from the one art remembers itself. That is the case where a plain "open" asks for
+ * art's own passkey and the other one is out of reach. Read-only: it never writes either place.
+ * The cookie does not say which app wrote it, so callers should not name one as fact.
+ */
+export function siblingCredentialHint(): CredentialHint | undefined {
+  const shared = readCookie();
+  const local = readLocal();
+  if (!shared || !local || shared.credentialId === local.credentialId) return undefined;
   return shared;
 }
 

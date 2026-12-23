@@ -54,6 +54,7 @@ import {
   SHARED_CREDENTIAL_COOKIE,
   isUsableCredentialId,
   rememberCredentialHint,
+  siblingCredentialHint,
   storedCredentialHint,
 } from "../lib/passkey/credential-hint.ts";
 
@@ -173,6 +174,16 @@ const anotherBtn = dialog.match(/\{t\.another\}/);
 const beforeAnother = anotherBtn ? dialog.slice(0, anotherBtn.index) : "";
 const anotherOpening = beforeAnother.slice(beforeAnother.lastIndexOf("<button"));
 check("the dialog must offer \"Choose a different passkey\" (t.another)", !!anotherBtn);
+// The hunt passkey button asks for exactly the cookie's credential, read each time the dialog opens.
+check("the dialog must read the shared cookie when it opens (setSibling(siblingCredentialHint()) in the open handler)",
+  /const onOpen = \(\) => \{[^}]*setSibling\(siblingCredentialHint\(\)\)/.test(dialog));
+check("the sibling passkey button must request exactly that credential", /mode:\s*"open",\s*credential:\s*sibling\b/.test(dialog));
+check("the sibling passkey button must only render when a different passkey is in the cookie", /\{sibling\s*&&\s*\(/.test(dialog));
+check("a failed sibling open must say so (siblingFailed), not fall back or create", /intent\.credential\s*\?\s*t\.siblingFailed/.test(dialog));
+check("the connector must hand the intent's credential to openSigner as an explicit ref",
+  /openSigner\(intent\?\.credential,/.test(code("lib/passkey/connector.ts")));
+check("openWallet must forget a remembered hint only when no explicit ref was given",
+  /if \(hint && !ref && meraErrorCode\(e\) === "INPUT_INVALID"\) forgetCredentialHint/.test(ceremony));
 check("\"Choose a different passkey\" must open with useHint: false so the browser lists every passkey",
   /mode:\s*"open",\s*useHint:\s*false/.test(anotherOpening));
 check("\"Choose a different passkey\" must not be gated on a failed sign-in (offerAnother)", !/offerAnother/.test(dialog));
@@ -236,6 +247,29 @@ check("\"Choose a different passkey\" must not be gated on a failed sign-in (off
     rememberCredentialHint({ credentialId: HUNT }, RP);
     check("a passkey picked from the chooser must replace art's own memory", storedCredentialHint(RP)?.credentialId === HUNT);
     check("a passkey picked from the chooser must replace the shared cookie", cookieId() === HUNT);
+
+    // siblingCredentialHint: only a valid cookie id that DIFFERS from art's own memory.
+    const memory = () => store.get("et.art.passkey.credential");
+    const setCookieRaw = (v: string) => jar.set(SHARED_CREDENTIAL_COOKIE, encodeURIComponent(v));
+    store.clear();
+    jar.clear();
+    store.set("et.art.passkey.credential", JSON.stringify({ credentialId: ART }));
+    setCookieRaw(JSON.stringify({ credentialId: HUNT, transports: ["internal"] }));
+    check("a different valid cookie passkey must be offered as the sibling passkey", siblingCredentialHint()?.credentialId === HUNT);
+    check("the sibling passkey keeps its transports", siblingCredentialHint()?.transports?.[0] === "internal");
+    check("offering the sibling passkey must not touch art's memory", JSON.parse(memory() ?? "{}").credentialId === ART);
+    check("offering the sibling passkey must not rewrite the shared cookie", cookieId() === HUNT);
+    setCookieRaw(JSON.stringify({ credentialId: ART }));
+    check("no sibling button when the cookie id matches art's own", siblingCredentialHint() === undefined);
+    jar.clear();
+    check("no sibling button when the cookie is missing", siblingCredentialHint() === undefined);
+    setCookieRaw(JSON.stringify({ credentialId: "TESTCRED123" }));
+    check("no sibling button when the cookie id is not a usable credential id", siblingCredentialHint() === undefined);
+    setCookieRaw("not json");
+    check("no sibling button when the cookie is not JSON", siblingCredentialHint() === undefined);
+    setCookieRaw(JSON.stringify({ credentialId: HUNT }));
+    store.clear();
+    check("no sibling button when art has nothing of its own (a plain open already asks for the cookie's passkey)", siblingCredentialHint() === undefined);
   } finally {
     g.localStorage = prior.localStorage;
     g.document = prior.document;
