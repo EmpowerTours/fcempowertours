@@ -141,7 +141,6 @@ export default function PasskeySignInDialog() {
   const [rpId, setRpId] = useState("empowertours.xyz");
   const [busy, setBusy] = useState<PasskeyConnectIntent["mode"] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [offerAnother, setOfferAnother] = useState(false);
   // Set when "Create my wallet" is pressed on a device that already holds an EmpowerTours
   // passkey. Each create is a NEW passkey and therefore a NEW address, so a returning person who
   // could not open their wallet would otherwise walk away with a second, empty one.
@@ -154,7 +153,6 @@ export default function PasskeySignInDialog() {
     mounted = true;
     const onOpen = () => {
       setError(null);
-      setOfferAnother(false);
       setConfirmCreate(false);
       setOpen(true);
     };
@@ -183,7 +181,6 @@ export default function PasskeySignInDialog() {
       }
       setBusy(intent.mode);
       setError(null);
-      setOfferAnother(false);
       setConfirmCreate(false);
       try {
         // wagmi passes every parameter except `connector` through to the connector's connect().
@@ -198,7 +195,6 @@ export default function PasskeySignInDialog() {
           setSupport("wrong-host");
         } else if (code === "PASSKEY_OPERATION_FAILED" || name === "NotAllowedError") {
           setError(intent.mode === "open" ? t.failed : t.cancelled);
-          if (intent.mode === "open") setOfferAnother(true);
         } else if (
           name === "ChunkLoadError" ||
           /Loading chunk [\w-]+ failed/i.test(e instanceof Error ? e.message : "")
@@ -317,16 +313,17 @@ export default function PasskeySignInDialog() {
                 </button>
               </div>
             )}
-            {offerAnother && (
-              <button
-                type="button"
-                disabled={!!busy}
-                onClick={() => void run({ mode: "open", useHint: false })}
-                className="text-xs underline opacity-80 hover:opacity-100"
-              >
-                {t.another}
-              </button>
-            )}
+            {/* Always offered: a remembered passkey makes the browser show ONLY that one, so
+                a person whose other passkey (made on hunt) is not it has no other way to reach
+                the other wallet. useHint:false lists every EmpowerTours passkey. */}
+            <button
+              type="button"
+              disabled={!!busy || support === "checking"}
+              onClick={() => void run({ mode: "open", useHint: false })}
+              className="text-xs underline opacity-80 hover:opacity-100 disabled:opacity-40"
+            >
+              {t.another}
+            </button>
             <p className="text-[11px] opacity-60">{t.backup}</p>
           </div>
         )}

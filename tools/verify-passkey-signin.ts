@@ -53,6 +53,8 @@ import {
 import {
   SHARED_CREDENTIAL_COOKIE,
   isUsableCredentialId,
+  rememberCredentialHint,
+  storedCredentialHint,
 } from "../lib/passkey/credential-hint.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -164,6 +166,81 @@ const dlgIdx = reqWallet.indexOf("openSignIn()");
 check("requestWallet must keep the Farcaster wallet first and only then open the passkey dialog",
   fcIdx >= 0 && dlgIdx > fcIdx);
 check("StandaloneProviders must mount the sign-in dialog", /<PasskeySignInDialog\s*\/>/.test(code("app/components/StandaloneProviders.tsx")));
+
+// ---- 6. Remembered passkey: reading must not move the shared cookie; choosing must always be offered.
+const dialog = code("app/components/PasskeySignInDialog.tsx");
+const anotherBtn = dialog.match(/\{t\.another\}/);
+const beforeAnother = anotherBtn ? dialog.slice(0, anotherBtn.index) : "";
+const anotherOpening = beforeAnother.slice(beforeAnother.lastIndexOf("<button"));
+check("the dialog must offer \"Choose a different passkey\" (t.another)", !!anotherBtn);
+check("\"Choose a different passkey\" must open with useHint: false so the browser lists every passkey",
+  /mode:\s*"open",\s*useHint:\s*false/.test(anotherOpening));
+check("\"Choose a different passkey\" must not be gated on a failed sign-in (offerAnother)", !/offerAnother/.test(dialog));
+
+{
+  // A browser-shaped jar: localStorage plus a document.cookie that honours max-age=0.
+  const store = new Map<string, string>();
+  const jar = new Map<string, string>();
+  const g = globalThis as Record<string, unknown>;
+  const prior = { localStorage: g.localStorage, document: g.document };
+  g.localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  g.document = {
+    get cookie() {
+      return [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    },
+    set cookie(line: string) {
+      const [pair = "", ...attrs] = line.split("; ");
+      const eq = pair.indexOf("=");
+      const name = pair.slice(0, eq);
+      const value = pair.slice(eq + 1);
+      if (attrs.includes("max-age=0") || value === "") jar.delete(name);
+      else jar.set(name, value);
+    },
+  };
+  const RP = "empowertours.xyz";
+  const ART = "AAECAwQFBgcICQoLDA0ODw"; // art's own passkey
+  const HUNT = "BAECAwQFBgcICQoLDA0ODw"; // the one hunt left in the shared cookie
+  const cookieId = () => {
+    const raw = jar.get(SHARED_CREDENTIAL_COOKIE);
+    return raw === undefined ? undefined : (JSON.parse(decodeURIComponent(raw)) as { credentialId: string }).credentialId;
+  };
+  try {
+    // Hunt's passkey is in the cookie; art has its own in localStorage.
+    rememberCredentialHint({ credentialId: HUNT }, RP);
+    store.set("et.art.passkey.credential", JSON.stringify({ credentialId: ART }));
+    check("art's own passkey must still be preferred by storedCredentialHint", storedCredentialHint(RP)?.credentialId === ART);
+    check("reading art's hint overwrote a different valid passkey in the shared cookie (hunt would now open art's wallet)",
+      cookieId() === HUNT);
+    // Missing or unusable cookie: backfill is fine.
+    jar.clear();
+    storedCredentialHint(RP);
+    check("a missing shared cookie must be backfilled from art's own passkey", cookieId() === ART);
+    jar.set(SHARED_CREDENTIAL_COOKIE, encodeURIComponent(JSON.stringify({ credentialId: "TESTCRED123" })));
+    storedCredentialHint(RP);
+    check("an unusable shared cookie must be replaced by art's own passkey", cookieId() === ART);
+    // Only the cookie: it answers, and is left alone.
+    store.clear();
+    jar.clear();
+    rememberCredentialHint({ credentialId: HUNT }, RP);
+    store.clear();
+    check("with nothing local, the shared cookie's passkey must be returned", storedCredentialHint(RP)?.credentialId === HUNT);
+    // A real sign-in or creation still writes both places.
+    rememberCredentialHint({ credentialId: ART }, RP);
+    check("remembering a passkey must still write the shared cookie", cookieId() === ART);
+    check("remembering a passkey must write art's own memory", storedCredentialHint(RP)?.credentialId === ART);
+    // Picking the hunt passkey from the chooser makes it the remembered one everywhere.
+    rememberCredentialHint({ credentialId: HUNT }, RP);
+    check("a passkey picked from the chooser must replace art's own memory", storedCredentialHint(RP)?.credentialId === HUNT);
+    check("a passkey picked from the chooser must replace the shared cookie", cookieId() === HUNT);
+  } finally {
+    g.localStorage = prior.localStorage;
+    g.document = prior.document;
+  }
+}
 
 // ---- 3 (runtime): a mera-signed action message verifies through the server's own check.
 async function runtime() {
