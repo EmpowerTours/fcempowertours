@@ -26,7 +26,11 @@ import {
   type PasskeyConnectIntent,
 } from "@/lib/passkey/connector";
 import { configuredPasskeyRpId, hostCanUseRpId } from "@/lib/passkey/rp-id";
-import { storedCredentialHint } from "@/lib/passkey/credential-hint";
+import {
+  siblingCredentialHint,
+  storedCredentialHint,
+  type CredentialHint,
+} from "@/lib/passkey/credential-hint";
 
 const OPEN_EVENT = "empowertours:open-sign-in";
 let mounted = false;
@@ -54,6 +58,9 @@ const COPY = {
     otherHint: "MetaMask, Rainbow, Coinbase, WalletConnect…",
     waiting: "Waiting for your passkey…",
     another: "Choose a different passkey",
+    sibling: "Use the wallet from Hunt or another EmpowerTours app",
+    siblingFailed:
+      "This phone couldn’t open that passkey. Your saved passkeys were not changed. Try “Choose a different passkey”.",
     backup: "Write down your recovery phrase any time at /wallet/backup.",
     cancelled: "Cancelled at the passkey prompt.",
     noPrf:
@@ -80,6 +87,9 @@ const COPY = {
     otherHint: "MetaMask, Rainbow, Coinbase, WalletConnect…",
     waiting: "Esperando tu passkey…",
     another: "Elegir otra passkey",
+    sibling: "Usar la billetera de Hunt u otra app de EmpowerTours",
+    siblingFailed:
+      "Este teléfono no pudo abrir esa passkey. Tus passkeys guardadas no cambiaron. Prueba “Elegir otra passkey”.",
     backup: "Anota tu frase de recuperación cuando quieras en /wallet/backup.",
     cancelled: "Cancelaste el aviso de la passkey.",
     noPrf:
@@ -145,6 +155,10 @@ export default function PasskeySignInDialog() {
   // passkey. Each create is a NEW passkey and therefore a NEW address, so a returning person who
   // could not open their wallet would otherwise walk away with a second, empty one.
   const [confirmCreate, setConfirmCreate] = useState(false);
+  // The passkey a sibling app left in the shared cookie, when it differs from art's own. Read
+  // each time the dialog opens, because hunt rewrites the cookie after this page has loaded.
+  const [sibling, setSibling] = useState<CredentialHint | undefined>(undefined);
+  const [viaSibling, setViaSibling] = useState(false);
   const { connectAsync, connectors } = useConnect();
   const { openConnectModal } = useConnectModal();
   const t = COPY[lang];
@@ -154,6 +168,7 @@ export default function PasskeySignInDialog() {
     const onOpen = () => {
       setError(null);
       setConfirmCreate(false);
+      setSibling(siblingCredentialHint());
       setOpen(true);
     };
     window.addEventListener(OPEN_EVENT, onOpen);
@@ -180,6 +195,7 @@ export default function PasskeySignInDialog() {
         return;
       }
       setBusy(intent.mode);
+      setViaSibling(!!intent.credential);
       setError(null);
       setConfirmCreate(false);
       try {
@@ -194,7 +210,9 @@ export default function PasskeySignInDialog() {
         } else if (name === "PasskeyHostError") {
           setSupport("wrong-host");
         } else if (code === "PASSKEY_OPERATION_FAILED" || name === "NotAllowedError") {
-          setError(intent.mode === "open" ? t.failed : t.cancelled);
+          setError(
+            intent.credential ? t.siblingFailed : intent.mode === "open" ? t.failed : t.cancelled,
+          );
         } else if (
           name === "ChunkLoadError" ||
           /Loading chunk [\w-]+ failed/i.test(e instanceof Error ? e.message : "")
@@ -203,10 +221,11 @@ export default function PasskeySignInDialog() {
           // page load and this tap surfaces here. A webpack message means nothing to a person.
           setError(t.chunk);
         } else {
-          setError(e instanceof Error ? e.message : t.failed);
+          setError(intent.credential ? t.siblingFailed : e instanceof Error ? e.message : t.failed);
         }
       } finally {
         setBusy(null);
+        setViaSibling(false);
       }
     },
     [connectors, connectAsync, t],
@@ -290,8 +309,19 @@ export default function PasskeySignInDialog() {
               className="flex items-center justify-center gap-2 border border-rule px-4 py-2.5 text-sm font-semibold hover:border-foil-dim disabled:opacity-50"
             >
               <KeyRound className="h-4 w-4" />
-              {busy === "open" ? t.waiting : t.open}
+              {busy === "open" && !viaSibling ? t.waiting : t.open}
             </button>
+            {sibling && (
+              <button
+                type="button"
+                disabled={!!busy || support === "checking"}
+                onClick={() => void run({ mode: "open", credential: sibling })}
+                className="flex items-center justify-center gap-2 border border-foil-dim px-4 py-2.5 text-sm font-semibold hover:border-foil disabled:opacity-50"
+              >
+                <KeyRound className="h-4 w-4 shrink-0" />
+                {busy === "open" && viaSibling ? t.waiting : t.sibling}
+              </button>
+            )}
             {confirmCreate && (
               <div role="alert" className="flex flex-col gap-2 border border-foil-dim p-3">
                 <p className="text-xs opacity-90">{t.alreadyHave}</p>

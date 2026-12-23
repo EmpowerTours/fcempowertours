@@ -65,6 +65,8 @@ export interface PasskeyConnectIntent {
   label?: string;
   /** False for "choose another passkey": ignore the remembered credential this once. */
   useHint?: boolean;
+  /** Ask for exactly this passkey (the one a sibling app left in the shared cookie). */
+  credential?: { credentialId: string; transports?: readonly string[] };
 }
 
 /** The connector id, for callers that need to find it in `useConnect().connectors`. */
@@ -164,7 +166,7 @@ export function passkeyConnector() {
       signer =
         intent?.mode === "create"
           ? await createSigner(intent.label?.trim() || "EmpowerTours wallet")
-          : await openSigner(undefined, { useHint: intent?.useHint });
+          : await openSigner(intent?.credential, { useHint: intent?.useHint });
       const accounts = [signer.account.address] as readonly Address[];
       config.emitter.emit("connect", { accounts, chainId: CHAIN_ID });
       return { accounts, chainId: CHAIN_ID } as never;
