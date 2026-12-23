@@ -108,19 +108,28 @@ function writeCookie(hint: CredentialHint, rpId: string): void {
   }
 }
 
-/** The passkey this browser last used, from this origin or a sibling. */
+/**
+ * The passkey to ask for first: this app's own, else the one a sibling app (hunt) left in the
+ * shared cookie.
+ *
+ * Reading never replaces a DIFFERENT valid passkey in the shared cookie. The cookie is what
+ * sibling apps read, and overwriting it just because art was opened would quietly point hunt at
+ * art's wallet. A missing or unusable cookie is backfilled; real sign-ins and creations write it
+ * through `rememberCredentialHint`.
+ */
 export function storedCredentialHint(rpId: string): CredentialHint | undefined {
+  const shared = readCookie();
   try {
     const raw = localStorage.getItem(LOCAL_KEY);
     const local = raw === null ? undefined : asHint(JSON.parse(raw));
     if (local) {
-      writeCookie(local, rpId);
+      if (!shared) writeCookie(local, rpId);
       return local;
     }
   } catch {
     // Private mode can refuse storage; the cookie may still answer.
   }
-  return readCookie();
+  return shared;
 }
 
 export function rememberCredentialHint(hint: CredentialHint, rpId: string): void {
